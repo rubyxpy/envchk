@@ -1,99 +1,173 @@
 #!/usr/bin/env python3
-'''envchk - Validate required environment variables with zero dependencies.'''
-import sys
-import os
-import argparse
-import re
-from pathlib import Path
+"""Main module for envchk - environment variable checker."""
 
-def load_env_file(filepath):
-    env = {}
-    path = Path(filepath)
-    if not path.exists():
-        return env
-    with open(path, 'r') as f:
-        for line in f:
+import os
+import sys
+from typing import Dict, List, Optional, Set, Tuple
+
+
+def parse_env_file(filepath: str) -> Dict[str, str]:
+    """Parse .env file and return dictionary of variables.
+    
+    Args:
+        filepath: Path to the .env file
+        
+    Returns:
+        Dictionary mapping variable names to their values
+        
+    Raises:
+        FileNotFoundError: If the file doesn't exist
+    """
+    env_vars: Dict[str, str] = {}
+    
+    with open(filepath, 'r') as f:
+        for line_num, line in enumerate(f, 1):
             line = line.strip()
+            
+            # Skip empty lines and comments
             if not line or line.startswith('#'):
                 continue
+                
+            # Parse KEY=VALUE format
             if '=' in line:
-                key, val = line.split('=', 1)
-                env[key.strip()] = val.strip().strip("'\"")
-    return env
-
-def validate_value(value, vtype):
-    vtype = vtype.lower()
-    if vtype in ('none', 'str'):
-        return True, None
-    if vtype == 'int':
-        try:
-            int(value)
-            return True, None
-        except ValueError:
-            return False, 'must be an integer'
-    if vtype == 'bool':
-        if value.lower() not in ('true', 'false', '0', '1', 'yes', 'no'):
-            return False, 'must be a boolean (true/false, 0/1, yes/no)'
-        return True, None
-    if vtype == 'url':
-        if not re.match(r'^https?://\S+$', value):
-            return False, 'must be a valid HTTP(S) URL'
-        return True, None
-    return False, f'unsupported type: {vtype}'
-
-def main():
-    parser = argparse.ArgumentParser(
-        prog='envchk',
-        description='Validate that required environment variables are set and correctly typed.'
-    )
-    parser.add_argument('vars', nargs='*', help='Variables to check (e.g., DB_URL PORT:int DEBUG:bool)')
-    parser.add_argument('-f', '--file', default='.env', help='Path to .env file to read from (default: .env)')
-    parser.add_argument('-v', '--verbose', action='store_true', help='Show status of all checked variables')
-    args = parser.parse_args()
-
-    if not args.vars:
-        parser.print_help()
-        sys.exit(1)
-
-    file_env = load_env_file(args.file)
-    # OS environment takes precedence over file
-    check_env = {**file_env, **os.environ}
-
-    errors = []
-    checked = []
-
-    for var_spec in args.vars:
-        if ':' in var_spec:
-            var_name, var_type = var_spec.rsplit(':', 1)
-        else:
-            var_name, var_type = var_spec, 'none'
-
-        if var_name in check_env:
-            val = check_env[var_name]
-            is_valid, msg = validate_value(val, var_type)
-            if is_valid:
-                preview = f'{val[:20]}...' if len(val)>20 else val
-                checked.append({'var': var_name, 'status': '✅ SET', 'preview': preview})
+                key, value = line.split('=', 1)
+                key = key.strip()
+                value = value.strip()
+                
+                # Remove quotes if present
+                if value and value[0] in ('"', "'") and value[-1] == value[0]:
+                    value = value[1:-1]
+                    
+                env_vars[key] = value
             else:
-                checked.append({'var': var_name, 'status': '❌ INVALID TYPE', 'preview': val})
-                errors.append(f'{var_name}: {msg} (got \'{val}\')')
-        else:
-            checked.append({'var': var_name, 'status': '❌ MISSING', 'preview': '-'})
-            errors.append(f'{var_name}: not set')
+                print(f"Warning: Line {line_num} is not in KEY=VALUE format: {line}", file=sys.stderr)
+    
+    return env_vars
 
-    if args.verbose:
-        for c in checked:
-            print(f"{c['status']} {c['var'].ljust(20)} {c['preview']}")
 
+def check_required_vars(required: List[str], actual: Dict[str, str]) -> Tuple[List[str], List[str]]:
+    """Check which required variables are present and which are missing.
+    
+    Args:
+        required: List of required variable names
+        actual: Dictionary of actual environment variables
+        
+    Returns:
+        Tuple of (missing_vars, present_vars)
+    """
+    required_set: Set[str] = set(required)
+    actual_set: Set[str] = set(actual.keys())
+    
+    missing: List[str] = sorted(required_set - actual_set)
+    present: List[str] = sorted(required_set & actual_set)
+    
+    return missing, present
+
+
+def validate_env_vars(env_vars: Dict[str, str], rules: Optional[Dict[str, any]] = None) -> List[str]:
+    """Validate environment variables against optional rules.
+    
+    Args:
+        env_vars: Dictionary of environment variables
+        rules: Optional dictionary of validation rules
+        
+    Returns:
+        List of validation error messages
+    """
+    errors: List[str] = []
+    
+    if rules is None:
+        return errors
+    
+    for var_name, rule in rules.items():
+        if var_name not in env_vars:
+            continue
+            
+        value = env_vars[var_name]
+        
+        # Check minimum length
+        if isinstance(rule, dict) and 'min_length' in rule:
+            min_len: int = rule['min_length']
+            if len(value) < min_len:
+                errors.append(f"{var_name}: value length {len(value)} is less than minimum {min_len}")
+        
+        # Check pattern matching
+        if isinstance(rule, dict) and 'pattern' in rule:
+            import re
+            pattern: str = rule['pattern']
+            if not re.match(pattern, value):
+                errors.append(f"{var_name}: value does not match pattern {pattern}")
+        
+        # Check allowed values
+        if isinstance(rule, dict) and 'allowed_values' in rule:
+            allowed: List[str] = rule['allowed_values']
+            if value not in allowed:
+                errors.append(f"{var_name}: value '{value}' not in allowed values {allowed}")
+    
+    return errors
+
+
+def print_report(missing: List[str], present: List[str], errors: List[str]) -> None:
+    """Print a formatted report of environment variable check results.
+    
+    Args:
+        missing: List of missing required variables
+        present: List of present required variables
+        errors: List of validation errors
+    """
+    print("\n=== Environment Variable Check Report ===")
+    
+    if present:
+        print(f"\n✓ Present ({len(present)}):")
+        for var in present:
+            print(f"  - {var}")
+    
+    if missing:
+        print(f"\n✗ Missing ({len(missing)}):")
+        for var in missing:
+            print(f"  - {var}")
+    
     if errors:
-        print('\nValidation failed:', file=sys.stderr)
-        for e in errors:
-            print(f'  - {e}', file=sys.stderr)
+        print(f"\n⚠ Validation Errors ({len(errors)}):")
+        for error in errors:
+            print(f"  - {error}")
+    
+    print("\n" + "="*42)
+
+
+def main() -> int:
+    """Main entry point for envchk.
+    
+    Returns:
+        Exit code (0 for success, 1 for failure)
+    """
+    # Example usage
+    required_vars: List[str] = ['DATABASE_URL', 'API_KEY', 'SECRET_KEY']
+    
+    # Get current environment variables
+    current_env: Dict[str, str] = dict(os.environ)
+    
+    # Check for missing variables
+    missing, present = check_required_vars(required_vars, current_env)
+    
+    # Define validation rules
+    rules: Dict[str, Dict[str, any]] = {
+        'API_KEY': {'min_length': 10},
+        'SECRET_KEY': {'min_length': 20}
+    }
+    
+    # Validate present variables
+    errors: List[str] = validate_env_vars(current_env, rules)
+    
+    # Print report
+    print_report(missing, present, errors)
+    
+    # Return non-zero if there are missing vars or errors
+    if missing or errors:
         return 1
-    else:
-        if not args.verbose:
-            print('✅ All environment variables validated successfully.')
-        return 0
+    
+    return 0
+
 
 if __name__ == '__main__':
     sys.exit(main())
