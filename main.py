@@ -3,136 +3,111 @@
 
 import os
 import sys
-from typing import List, Dict, Optional, Set, Tuple
+from typing import Dict, List, Optional, Tuple, Any
 
 
-def parse_env_requirements(file_path: str) -> List[str]:
-    """Parse environment variable requirements from a file.
+def check_env_var(var_name: str) -> Tuple[bool, Optional[str]]:
+    """Check if an environment variable exists and return its value.
     
     Args:
-        file_path: Path to the requirements file
+        var_name: Name of the environment variable to check
         
     Returns:
-        List of required environment variable names
-        
-    Raises:
-        FileNotFoundError: If the file doesn't exist
+        Tuple of (exists: bool, value: Optional[str])
     """
-    with open(file_path, 'r') as f:
-        lines = f.readlines()
-    
-    required_vars: List[str] = []
-    for line in lines:
-        line = line.strip()
-        if line and not line.startswith('#'):
-            required_vars.append(line)
-    
-    return required_vars
+    value = os.environ.get(var_name)
+    return (value is not None, value)
 
 
-def check_env_vars(required_vars: List[str]) -> Tuple[Set[str], Set[str]]:
-    """Check which required environment variables are set.
+def check_multiple_env_vars(var_names: List[str]) -> Dict[str, Optional[str]]:
+    """Check multiple environment variables.
     
     Args:
-        required_vars: List of required environment variable names
+        var_names: List of environment variable names to check
         
     Returns:
-        Tuple of (missing_vars, present_vars) as sets
+        Dictionary mapping variable names to their values (None if not set)
     """
-    missing: Set[str] = set()
-    present: Set[str] = set()
-    
-    for var in required_vars:
-        if var in os.environ and os.environ[var]:
-            present.add(var)
-        else:
-            missing.add(var)
-    
-    return missing, present
+    return {var_name: os.environ.get(var_name) for var_name in var_names}
 
 
-def format_report(missing: Set[str], present: Set[str]) -> str:
-    """Format a report of environment variable check results.
+def validate_env_var(var_name: str, required: bool = False, 
+                     allowed_values: Optional[List[str]] = None) -> Tuple[bool, str]:
+    """Validate an environment variable with optional constraints.
     
     Args:
-        missing: Set of missing environment variables
-        present: Set of present environment variables
+        var_name: Name of the environment variable to validate
+        required: Whether the variable must be set
+        allowed_values: Optional list of allowed values
         
     Returns:
-        Formatted report string
+        Tuple of (is_valid: bool, message: str)
     """
-    report_lines: List[str] = []
+    exists, value = check_env_var(var_name)
     
-    if present:
-        report_lines.append("✓ Present environment variables:")
-        for var in sorted(present):
-            report_lines.append(f"  - {var}")
+    if required and not exists:
+        return (False, f"Required environment variable '{var_name}' is not set")
     
-    if missing:
-        if present:
-            report_lines.append("")
-        report_lines.append("✗ Missing environment variables:")
-        for var in sorted(missing):
-            report_lines.append(f"  - {var}")
+    if not exists:
+        return (True, f"Optional environment variable '{var_name}' is not set")
     
-    return "\n".join(report_lines)
+    if allowed_values is not None and value not in allowed_values:
+        return (False, f"Environment variable '{var_name}' has invalid value '{value}'. "
+                       f"Allowed values: {', '.join(allowed_values)}")
+    
+    return (True, f"Environment variable '{var_name}' is valid with value '{value}'")
 
 
-def validate_env(file_path: str, verbose: bool = False) -> bool:
-    """Validate environment variables against requirements file.
+def get_env_with_default(var_name: str, default: str) -> str:
+    """Get environment variable value or return default.
     
     Args:
-        file_path: Path to the requirements file
-        verbose: Whether to print verbose output
+        var_name: Name of the environment variable
+        default: Default value if variable is not set
         
     Returns:
-        True if all required variables are present, False otherwise
+        The environment variable value or default
     """
-    try:
-        required_vars = parse_env_requirements(file_path)
-        missing, present = check_env_vars(required_vars)
-        
-        if verbose or missing:
-            report = format_report(missing, present)
-            print(report)
-        
-        return len(missing) == 0
+    return os.environ.get(var_name, default)
+
+
+def list_env_vars(prefix: Optional[str] = None) -> Dict[str, str]:
+    """List all environment variables, optionally filtered by prefix.
     
-    except FileNotFoundError:
-        print(f"Error: Requirements file '{file_path}' not found", file=sys.stderr)
-        return False
-    except Exception as e:
-        print(f"Error: {str(e)}", file=sys.stderr)
-        return False
+    Args:
+        prefix: Optional prefix to filter variable names
+        
+    Returns:
+        Dictionary of matching environment variables
+    """
+    if prefix:
+        return {k: v for k, v in os.environ.items() if k.startswith(prefix)}
+    return dict(os.environ)
 
 
 def main() -> int:
-    """Main entry point for the envchk tool.
+    """Main entry point for the envchk CLI.
     
     Returns:
         Exit code (0 for success, 1 for failure)
     """
-    import argparse
+    if len(sys.argv) < 2:
+        print("Usage: envchk <variable_name> [variable_name2 ...]")
+        print("Checks if the specified environment variables are set.")
+        return 1
     
-    parser = argparse.ArgumentParser(
-        description="Check required environment variables"
-    )
-    parser.add_argument(
-        "file",
-        nargs="?",
-        default=".env.required",
-        help="Path to requirements file (default: .env.required)"
-    )
-    parser.add_argument(
-        "-v", "--verbose",
-        action="store_true",
-        help="Print verbose output even when all vars are present"
-    )
+    var_names = sys.argv[1:]
+    all_set = True
     
-    args = parser.parse_args()
+    for var_name in var_names:
+        exists, value = check_env_var(var_name)
+        if exists:
+            print(f"✓ {var_name}={value}")
+        else:
+            print(f"✗ {var_name} is not set")
+            all_set = False
     
-    success = validate_env(args.file, args.verbose)
-    return 0 if success else 1
+    return 0 if all_set else 1
 
 
 if __name__ == "__main__":
