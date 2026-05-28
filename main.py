@@ -1,99 +1,114 @@
 #!/usr/bin/env python3
-'''envchk - Validate required environment variables with zero dependencies.'''
-import sys
+"""Main module for environment variable checking."""
+
 import os
-import argparse
-import re
-from pathlib import Path
+import sys
+from typing import Dict, List, Optional, Tuple, Any
 
-def load_env_file(filepath):
-    env = {}
-    path = Path(filepath)
-    if not path.exists():
-        return env
-    with open(path, 'r') as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith('#'):
-                continue
-            if '=' in line:
-                key, val = line.split('=', 1)
-                env[key.strip()] = val.strip().strip("'\"")
-    return env
 
-def validate_value(value, vtype):
-    vtype = vtype.lower()
-    if vtype in ('none', 'str'):
-        return True, None
-    if vtype == 'int':
-        try:
-            int(value)
-            return True, None
-        except ValueError:
-            return False, 'must be an integer'
-    if vtype == 'bool':
-        if value.lower() not in ('true', 'false', '0', '1', 'yes', 'no'):
-            return False, 'must be a boolean (true/false, 0/1, yes/no)'
-        return True, None
-    if vtype == 'url':
-        if not re.match(r'^https?://\S+$', value):
-            return False, 'must be a valid HTTP(S) URL'
-        return True, None
-    return False, f'unsupported type: {vtype}'
+def check_env_var(var_name: str) -> Tuple[bool, Optional[str]]:
+    """Check if an environment variable exists and return its value.
+    
+    Args:
+        var_name: Name of the environment variable to check
+        
+    Returns:
+        Tuple of (exists: bool, value: Optional[str])
+    """
+    value = os.environ.get(var_name)
+    return (value is not None, value)
 
-def main():
-    parser = argparse.ArgumentParser(
-        prog='envchk',
-        description='Validate that required environment variables are set and correctly typed.'
-    )
-    parser.add_argument('vars', nargs='*', help='Variables to check (e.g., DB_URL PORT:int DEBUG:bool)')
-    parser.add_argument('-f', '--file', default='.env', help='Path to .env file to read from (default: .env)')
-    parser.add_argument('-v', '--verbose', action='store_true', help='Show status of all checked variables')
-    args = parser.parse_args()
 
-    if not args.vars:
-        parser.print_help()
-        sys.exit(1)
+def check_multiple_env_vars(var_names: List[str]) -> Dict[str, Optional[str]]:
+    """Check multiple environment variables.
+    
+    Args:
+        var_names: List of environment variable names to check
+        
+    Returns:
+        Dictionary mapping variable names to their values (None if not set)
+    """
+    return {var_name: os.environ.get(var_name) for var_name in var_names}
 
-    file_env = load_env_file(args.file)
-    # OS environment takes precedence over file
-    check_env = {**file_env, **os.environ}
 
-    errors = []
-    checked = []
+def validate_env_var(var_name: str, required: bool = False, 
+                     allowed_values: Optional[List[str]] = None) -> Tuple[bool, str]:
+    """Validate an environment variable with optional constraints.
+    
+    Args:
+        var_name: Name of the environment variable to validate
+        required: Whether the variable must be set
+        allowed_values: Optional list of allowed values
+        
+    Returns:
+        Tuple of (is_valid: bool, message: str)
+    """
+    exists, value = check_env_var(var_name)
+    
+    if required and not exists:
+        return (False, f"Required environment variable '{var_name}' is not set")
+    
+    if not exists:
+        return (True, f"Optional environment variable '{var_name}' is not set")
+    
+    if allowed_values is not None and value not in allowed_values:
+        return (False, f"Environment variable '{var_name}' has invalid value '{value}'. "
+                       f"Allowed values: {', '.join(allowed_values)}")
+    
+    return (True, f"Environment variable '{var_name}' is valid with value '{value}'")
 
-    for var_spec in args.vars:
-        if ':' in var_spec:
-            var_name, var_type = var_spec.rsplit(':', 1)
-        else:
-            var_name, var_type = var_spec, 'none'
 
-        if var_name in check_env:
-            val = check_env[var_name]
-            is_valid, msg = validate_value(val, var_type)
-            if is_valid:
-                preview = f'{val[:20]}...' if len(val)>20 else val
-                checked.append({'var': var_name, 'status': '✅ SET', 'preview': preview})
-            else:
-                checked.append({'var': var_name, 'status': '❌ INVALID TYPE', 'preview': val})
-                errors.append(f'{var_name}: {msg} (got \'{val}\')')
-        else:
-            checked.append({'var': var_name, 'status': '❌ MISSING', 'preview': '-'})
-            errors.append(f'{var_name}: not set')
+def get_env_with_default(var_name: str, default: str) -> str:
+    """Get environment variable value or return default.
+    
+    Args:
+        var_name: Name of the environment variable
+        default: Default value if variable is not set
+        
+    Returns:
+        The environment variable value or default
+    """
+    return os.environ.get(var_name, default)
 
-    if args.verbose:
-        for c in checked:
-            print(f"{c['status']} {c['var'].ljust(20)} {c['preview']}")
 
-    if errors:
-        print('\nValidation failed:', file=sys.stderr)
-        for e in errors:
-            print(f'  - {e}', file=sys.stderr)
+def list_env_vars(prefix: Optional[str] = None) -> Dict[str, str]:
+    """List all environment variables, optionally filtered by prefix.
+    
+    Args:
+        prefix: Optional prefix to filter variable names
+        
+    Returns:
+        Dictionary of matching environment variables
+    """
+    if prefix:
+        return {k: v for k, v in os.environ.items() if k.startswith(prefix)}
+    return dict(os.environ)
+
+
+def main() -> int:
+    """Main entry point for the envchk CLI.
+    
+    Returns:
+        Exit code (0 for success, 1 for failure)
+    """
+    if len(sys.argv) < 2:
+        print("Usage: envchk <variable_name> [variable_name2 ...]")
+        print("Checks if the specified environment variables are set.")
         return 1
-    else:
-        if not args.verbose:
-            print('✅ All environment variables validated successfully.')
-        return 0
+    
+    var_names = sys.argv[1:]
+    all_set = True
+    
+    for var_name in var_names:
+        exists, value = check_env_var(var_name)
+        if exists:
+            print(f"✓ {var_name}={value}")
+        else:
+            print(f"✗ {var_name} is not set")
+            all_set = False
+    
+    return 0 if all_set else 1
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     sys.exit(main())
