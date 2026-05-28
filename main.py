@@ -1,99 +1,153 @@
 #!/usr/bin/env python3
-'''envchk - Validate required environment variables with zero dependencies.'''
-import sys
+"""Environment variable checker with comprehensive type hints."""
+
 import os
-import argparse
-import re
-from pathlib import Path
+import sys
+from typing import Dict, List, Optional, Set, Tuple, Union
 
-def load_env_file(filepath):
-    env = {}
-    path = Path(filepath)
-    if not path.exists():
-        return env
-    with open(path, 'r') as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith('#'):
-                continue
-            if '=' in line:
-                key, val = line.split('=', 1)
-                env[key.strip()] = val.strip().strip("'\"")
-    return env
 
-def validate_value(value, vtype):
-    vtype = vtype.lower()
-    if vtype in ('none', 'str'):
-        return True, None
-    if vtype == 'int':
+def check_required_vars(required: List[str]) -> Tuple[bool, List[str]]:
+    """Check if all required environment variables are set.
+    
+    Args:
+        required: List of required environment variable names
+        
+    Returns:
+        Tuple of (all_present, missing_vars)
+    """
+    missing: List[str] = []
+    for var in required:
+        if var not in os.environ or not os.environ[var]:
+            missing.append(var)
+    return (len(missing) == 0, missing)
+
+
+def get_env_value(key: str, default: Optional[str] = None) -> Optional[str]:
+    """Get environment variable value with optional default.
+    
+    Args:
+        key: Environment variable name
+        default: Default value if not found
+        
+    Returns:
+        Environment variable value or default
+    """
+    return os.environ.get(key, default)
+
+
+def validate_env_format(key: str, validator: str) -> bool:
+    """Validate environment variable format.
+    
+    Args:
+        key: Environment variable name
+        validator: Validation type ('url', 'int', 'bool', 'path')
+        
+    Returns:
+        True if validation passes, False otherwise
+    """
+    value: Optional[str] = os.environ.get(key)
+    if value is None:
+        return False
+    
+    if validator == 'int':
         try:
             int(value)
-            return True, None
+            return True
         except ValueError:
-            return False, 'must be an integer'
-    if vtype == 'bool':
-        if value.lower() not in ('true', 'false', '0', '1', 'yes', 'no'):
-            return False, 'must be a boolean (true/false, 0/1, yes/no)'
-        return True, None
-    if vtype == 'url':
-        if not re.match(r'^https?://\S+$', value):
-            return False, 'must be a valid HTTP(S) URL'
-        return True, None
-    return False, f'unsupported type: {vtype}'
+            return False
+    elif validator == 'bool':
+        return value.lower() in ('true', 'false', '1', '0', 'yes', 'no')
+    elif validator == 'url':
+        return value.startswith(('http://', 'https://', 'ftp://'))
+    elif validator == 'path':
+        return os.path.exists(value)
+    return False
 
-def main():
-    parser = argparse.ArgumentParser(
-        prog='envchk',
-        description='Validate that required environment variables are set and correctly typed.'
-    )
-    parser.add_argument('vars', nargs='*', help='Variables to check (e.g., DB_URL PORT:int DEBUG:bool)')
-    parser.add_argument('-f', '--file', default='.env', help='Path to .env file to read from (default: .env)')
-    parser.add_argument('-v', '--verbose', action='store_true', help='Show status of all checked variables')
-    args = parser.parse_args()
 
-    if not args.vars:
-        parser.print_help()
-        sys.exit(1)
+def get_all_env_vars() -> Dict[str, str]:
+    """Get all environment variables as a dictionary.
+    
+    Returns:
+        Dictionary of all environment variables
+    """
+    return dict(os.environ)
 
-    file_env = load_env_file(args.file)
-    # OS environment takes precedence over file
-    check_env = {**file_env, **os.environ}
 
-    errors = []
-    checked = []
+def filter_env_vars(prefix: str) -> Dict[str, str]:
+    """Filter environment variables by prefix.
+    
+    Args:
+        prefix: Prefix to filter by
+        
+    Returns:
+        Dictionary of filtered environment variables
+    """
+    return {k: v for k, v in os.environ.items() if k.startswith(prefix)}
 
-    for var_spec in args.vars:
-        if ':' in var_spec:
-            var_name, var_type = var_spec.rsplit(':', 1)
-        else:
-            var_name, var_type = var_spec, 'none'
 
-        if var_name in check_env:
-            val = check_env[var_name]
-            is_valid, msg = validate_value(val, var_type)
-            if is_valid:
-                preview = f'{val[:20]}...' if len(val)>20 else val
-                checked.append({'var': var_name, 'status': '✅ SET', 'preview': preview})
+def validate_env_group(group: Dict[str, Union[str, List[str]]]) -> Tuple[bool, List[str]]:
+    """Validate a group of environment variables with their expected values.
+    
+    Args:
+        group: Dictionary mapping var names to expected values or list of allowed values
+        
+    Returns:
+        Tuple of (all_valid, failed_vars)
+    """
+    failed: List[str] = []
+    for key, expected in group.items():
+        value: Optional[str] = os.environ.get(key)
+        if value is None:
+            failed.append(key)
+            continue
+        
+        if isinstance(expected, list):
+            if value not in expected:
+                failed.append(key)
+        elif isinstance(expected, str):
+            if value != expected:
+                failed.append(key)
+    
+    return (len(failed) == 0, failed)
+
+
+def export_env_template(required: List[str], output_file: str = '.env.template') -> None:
+    """Export a template file for required environment variables.
+    
+    Args:
+        required: List of required environment variable names
+        output_file: Output file path
+    """
+    with open(output_file, 'w') as f:
+        f.write('# Environment Variables Template\n')
+        f.write('# Copy to .env and fill in values\n\n')
+        for var in required:
+            current_value: Optional[str] = os.environ.get(var)
+            if current_value:
+                f.write(f'{var}={current_value}\n')
             else:
-                checked.append({'var': var_name, 'status': '❌ INVALID TYPE', 'preview': val})
-                errors.append(f'{var_name}: {msg} (got \'{val}\')')
-        else:
-            checked.append({'var': var_name, 'status': '❌ MISSING', 'preview': '-'})
-            errors.append(f'{var_name}: not set')
+                f.write(f'{var}=\n')
 
-    if args.verbose:
-        for c in checked:
-            print(f"{c['status']} {c['var'].ljust(20)} {c['preview']}")
 
-    if errors:
-        print('\nValidation failed:', file=sys.stderr)
-        for e in errors:
-            print(f'  - {e}', file=sys.stderr)
+def main() -> int:
+    """Main entry point for environment checker.
+    
+    Returns:
+        Exit code (0 for success, 1 for failure)
+    """
+    required_vars: List[str] = ['DATABASE_URL', 'API_KEY', 'SECRET_KEY']
+    success: bool
+    missing: List[str]
+    
+    success, missing = check_required_vars(required_vars)
+    
+    if not success:
+        print(f'Missing required environment variables: {", ".join(missing)}', file=sys.stderr)
         return 1
-    else:
-        if not args.verbose:
-            print('✅ All environment variables validated successfully.')
-        return 0
+    
+    print('All required environment variables are set!')
+    return 0
+
 
 if __name__ == '__main__':
     sys.exit(main())
